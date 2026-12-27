@@ -920,7 +920,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-o
       </div>
       <h1 class="result-title">Consent Form Complete</h1>
       <p class="result-meta">Ref. <strong id="resRef">—</strong> &nbsp;·&nbsp; Submitted <span id="resTime">—</span></p>
-      <p class="result-note">The signed document has been saved to <strong>Records</strong> on this device. Tap <strong>Save / Share PNG</strong> to save the image or send it to another app.</p>
+      <p class="result-note">The signed document has been saved to <strong>Records</strong> on this device. Tap <strong>Save / Share PNG</strong> to save the image, or press and hold the preview image below to save to Photos.</p>
       <p class="res-warning" id="resWarning" hidden>This device's storage is full, so this consent could not be added to Records. Please save the PNG now to keep a copy.</p>
 
       <figure class="doc-preview" id="docPreview">
@@ -2233,9 +2233,37 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-o
     try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
   }
 
+  function dataUrlToBlob(dataUrl) {
+    var parts = dataUrl.split(',');
+    var mime = (parts[0].match(/:(.*?);/) || [])[1] || 'image/png';
+    var bin = atob(parts[1]);
+    var len = bin.length;
+    var arr = new Uint8Array(len);
+    for (var i = 0; i < len; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+
+  function tryNativeShare(dataUrl, filename) {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.share || !navigator.canShare || typeof File === 'undefined') {
+        return null;
+      }
+      var blob = dataUrlToBlob(dataUrl);
+      var file = new File([blob], filename, { type: 'image/png' });
+      if (!navigator.canShare({ files: [file] })) return null;
+      return navigator.share({ files: [file], title: filename });
+    } catch (e) {
+      return null;
+    }
+  }
+
   function showResult(result, storageFailed) {
     previewImg.src = result.dataUrl;
-    downloadLink.setAttribute('href', result.dataUrl);
+    var blobUrl = result.dataUrl;
+    try {
+      blobUrl = URL.createObjectURL(dataUrlToBlob(result.dataUrl));
+    } catch (e) { /* fallback to dataUrl */ }
+    downloadLink.setAttribute('href', blobUrl);
     downloadLink.setAttribute('download', result.filename);
     resRef.textContent = result.rec.id;
     resTime.textContent = result.rec.submittedLabel || '';
@@ -2244,6 +2272,18 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-o
     newFormBtn.hidden = false;
     showView('result');
   }
+
+  downloadLink.addEventListener('click', function (e) {
+    if (!lastResult || !lastResult.dataUrl) return;
+    var p = tryNativeShare(lastResult.dataUrl, lastResult.filename);
+    if (p) {
+      e.preventDefault();
+      p.catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        triggerDownload(lastResult.dataUrl, lastResult.filename, true);
+      });
+    }
+  });
 
   editAgainBtn.addEventListener('click', function () {
     showView('form');
@@ -2358,9 +2398,25 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-o
     return next(0);
   }
 
-  function triggerDownload(dataUrl, filename) {
+  function triggerDownload(dataUrl, filename, skipShare) {
+    if (!skipShare) {
+      var p = tryNativeShare(dataUrl, filename);
+      if (p) {
+        p.catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          triggerDownload(dataUrl, filename, true);
+        });
+        return;
+      }
+    }
+    var href = dataUrl;
+    var isBlob = false;
+    try {
+      href = URL.createObjectURL(dataUrlToBlob(dataUrl));
+      isBlob = true;
+    } catch (e) { /* fallback to dataUrl */ }
     var a = document.createElement('a');
-    a.href = dataUrl;
+    a.href = href;
     a.download = filename;
     a.rel = 'noopener';
     a.style.display = 'none';
@@ -2368,7 +2424,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-o
     a.click();
     setTimeout(function () {
       if (a.parentNode) a.parentNode.removeChild(a);
-    }, 2000);
+      if (isBlob) try { URL.revokeObjectURL(href); } catch (e) { /* ignore */ }
+    }, 5000);
   }
 
   function consentPill(label, value) {
